@@ -359,6 +359,7 @@ if [ -z "${MEM_FREE:-}" ]; then
 elif [ "$MEM_FREE" -lt 20 ] 2>/dev/null; then
   warn "Low memory headroom (${MEM_FREE}% free)" "Beachballing, sluggishness, and heavy swap." "Quit heavy apps or reboot."
   note_client_finding "Memory (multitasking space) was running low (${MEM_FREE}% free)."
+  note_client_todo "Quit unused heavy apps or restart your Mac to free up memory."
 else
   ok "Memory headroom looks healthy (${MEM_FREE}% free)"
 fi
@@ -369,18 +370,22 @@ SWAP_USED=$(printf '%s' "$SWAP_RAW" | awk -F'used = ' '{print $2}' | awk '{print
 if [ -n "${SWAP_USED:-}" ] && [ "$SWAP_USED" -ge 2048 ] 2>/dev/null; then
   warn "High swap usage (${SWAP_USED} MB used)" "System is paging heavily to SSD, causing slowdowns and SSD wear." "Close memory-hungry apps or restart your Mac."
   note_client_finding "High virtual memory swap usage (${SWAP_USED} MB)."
+  note_client_todo "Close memory-hungry apps (e.g., browser tabs) or reboot to clear swap."
 elif [ -n "$SWAP_RAW" ]; then
   ok "Swap usage is normal (${SWAP_USED:-0} MB used)"
 fi
 
-# 1c. Disk free space (root volume)
-DISK_PCT=$(df -H / 2>/dev/null | awk 'NR==2{gsub("%",""); print $5}')
-DISK_AVAIL=$(df -H / 2>/dev/null | awk 'NR==2{print $4}')
+# 1c. Disk free space (APFS Data volume on Catalina+, fallback to /)
+DISK_TARGET="/"
+[ -d "/System/Volumes/Data" ] && DISK_TARGET="/System/Volumes/Data"
+DISK_PCT=$(df -H "$DISK_TARGET" 2>/dev/null | awk 'NR==2{gsub("%",""); print $5}')
+DISK_AVAIL=$(df -H "$DISK_TARGET" 2>/dev/null | awk 'NR==2{print $4}')
 if [ -n "${DISK_PCT:-}" ] && [ "$DISK_PCT" -ge 85 ] 2>/dev/null; then
-  warn "Startup disk is ${DISK_PCT}% full (${DISK_AVAIL} available)" "Low disk space causes macOS crashes, failed updates, and severe slowdowns." "Free up at least 15–20% disk space (System Settings > General > Storage)."
+  warn "Startup disk (${DISK_TARGET}) is ${DISK_PCT}% full (${DISK_AVAIL} available)" "Low disk space causes macOS crashes, failed updates, and severe slowdowns." "Free up at least 15–20% disk space (System Settings > General > Storage)."
   note_client_finding "Startup disk is running low on space (${DISK_PCT}% full, ${DISK_AVAIL} free)."
+  note_client_todo "Free up disk space in System Settings > General > Storage (aim for 15–20% free)."
 elif [ -n "${DISK_PCT:-}" ]; then
-  ok "Startup disk space is healthy (${DISK_PCT}% used, ${DISK_AVAIL} available)"
+  ok "Startup disk space is healthy (${DISK_PCT}% used, ${DISK_AVAIL} available on ${DISK_TARGET})"
 fi
 
 # 1d. Disk SMART health
@@ -406,6 +411,7 @@ if [ -n "${BATT_COND:-}" ]; then
   if [ "$BATT_COND" != "Normal" ]; then
     warn "Battery condition is '${BATT_COND}' (${BATT_CYCLES:-?} cycles)" "Reduced battery life or unexpected shutdowns." "Consider battery service at Apple or an authorized provider."
     note_client_finding "Battery condition reported as '${BATT_COND}' (${BATT_CYCLES:-?} cycles)."
+    note_client_todo "Schedule battery service at Apple or an authorized provider."
   elif [ -n "${BATT_CYCLES:-}" ] && [ "$BATT_CYCLES" -ge 800 ] 2>/dev/null; then
     info "Battery condition is Normal, but cycle count is high (${BATT_CYCLES} cycles)."
   else
@@ -419,6 +425,7 @@ CPU_LIMIT=$(printf '%s\n' "$THERM_OUT" | awk -F'= *' '/CPU_Speed_Limit/{print $2
 if [ -n "${CPU_LIMIT:-}" ] && [ "$CPU_LIMIT" -lt 100 ] 2>/dev/null; then
   warn "CPU thermal throttling active (Speed Limit: ${CPU_LIMIT}%)" "Overheating, blocked vents, or failing cooling fan." "Check vents/fans, quit heavy processes, and let the Mac cool down."
   note_client_finding "Mac is currently thermally throttled (CPU limited to ${CPU_LIMIT}%)."
+  note_client_todo "Check vents/fans, quit heavy apps in Activity Monitor, and let the Mac cool down."
 else
   ok "No CPU thermal throttling detected"
 fi
@@ -472,7 +479,7 @@ for diag_dir in /Library/Logs/DiagnosticReports "${REAL_HOME}/Library/Logs/Diagn
 done
 CRASH_COUNT=$(wc -l < "$CRASH_TMP" | tr -d ' ')
 if [ "$CRASH_COUNT" -gt 0 ]; then
-  TOP_CRASHERS=$(sed 's|.*/||; s/-[0-9]\{4\}-.*//; s/_[0-9]\{4\}-.*//' "$CRASH_TMP" | sort | uniq -c | sort -rn | head -n 5 | awk '{printf "%s (%sx), ", $2, $1}' | sed 's/, $//')
+  TOP_CRASHERS=$(sed 's|.*/||; s/-[0-9]\{4\}-.*//; s/_[0-9]\{4\}-.*//' "$CRASH_TMP" | sort | uniq -c | sort -rn | head -n 5 | awk '{cnt=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); printf "%s (%sx), ", $0, cnt}' | sed 's/, $//')
   if [ "$CRASH_COUNT" -ge 5 ]; then
     warn "${CRASH_COUNT} app/process crash report(s) in the last 7 days (Top: ${TOP_CRASHERS})" "Buggy apps, outdated plugins, or corrupted preferences." "Update or reinstall the top crashing apps; check Console.app for details."
     note_client_finding "${CRASH_COUNT} app crashes in the last 7 days (top: ${TOP_CRASHERS})."
@@ -486,10 +493,11 @@ fi
 rm -f "$CRASH_TMP"
 
 # 2c. Runaway CPU / Memory processes
-RUNAWAY=$(ps -arcwwwxo pid,pcpu,pmem,comm 2>/dev/null | awk 'NR>1 && ($2+0 >= 85 || $3+0 >= 30) {printf "%s (PID %s: %s%% CPU, %s%% MEM); ", $4, $1, $2, $3}' | sed 's/; $//')
+RUNAWAY=$(ps -arcwwwxo pid,pcpu,pmem,comm 2>/dev/null | awk 'NR>1 && ($2+0 >= 85 || $3+0 >= 30) {pid=$1; cpu=$2; mem=$3; $1=$2=$3=""; sub(/^[[:space:]]+/, ""); sub(/.*\//, ""); printf "%s (PID %s: %s%% CPU, %s%% MEM); ", $0, pid, cpu, mem}' | sed 's/; $//')
 if [ -n "$RUNAWAY" ]; then
   warn "High resource process(es) detected: ${RUNAWAY}" "Hung or runaway process causing fan noise, heat, or freezes." "Inspect in Activity Monitor and quit/restart if unresponsive."
   note_client_finding "High CPU/memory process(es) active: ${RUNAWAY}."
+  note_client_todo "Inspect high-usage process(es) in Activity Monitor and quit/restart if hung: ${RUNAWAY}."
 else
   ok "No runaway CPU/memory processes detected"
 fi
@@ -506,7 +514,7 @@ case "$SWU_OUT" in
     ok "macOS appears up to date (cached check)"
     ;;
   *"*"*|*"Label:"*)
-    SWU_LABELS=$(printf '%s\n' "$SWU_OUT" | awk -F'Label: ' '/Label:/{print $2}' | tr '\n' ', ' | sed 's/, $//')
+    SWU_LABELS=$(printf '%s\n' "$SWU_OUT" | awk -F'Label: ' '/Label:/{print $2}' | paste -sd ',' - | sed 's/,/, /g')
     warn "Pending macOS software update(s): ${SWU_LABELS:-available}" "Missing security patches and bug fixes." "Install updates in System Settings > General > Software Update."
     note_client_finding "Pending macOS updates available (${SWU_LABELS:-see System Settings})."
     note_client_todo "Install pending macOS updates in System Settings > General > Software Update."
@@ -683,15 +691,29 @@ section "SUMMARY"
 log "Warnings: ${ISSUES} | Fixed: ${FIXED} | Skipped: ${SKIPPED} | Blocked: ${BLOCKED}"
 
 {
+  echo "========================================"
   echo "MAC HEALTH & SECURITY CHECKUP SUMMARY"
+  echo "========================================"
   echo "Date: $(date '+%B %d, %Y at %I:%M %p')"
+  echo "Host: $(scutil --get ComputerName 2>/dev/null || hostname) | macOS ${MACOS_VER}"
+  echo "Warnings: ${ISSUES} | Fixed: ${FIXED} | Skipped: ${SKIPPED} | Blocked: ${BLOCKED}"
+  echo ""
   echo "WHAT WAS FOUND"
   [ -n "$CLIENT_FINDINGS" ] && printf "%s" "$CLIENT_FINDINGS" || echo "  • No issues flagged."
+  echo ""
   echo "WHAT WAS FIXED TODAY"
   [ -n "$CLIENT_FIXED" ] && printf "%s" "$CLIENT_FIXED" || echo "  • No fixes applied."
+  echo ""
   echo "RECOMMENDED NEXT STEPS"
   [ -n "$CLIENT_TODO" ] && printf "%s" "$CLIENT_TODO" || echo "  • All set."
 } > "$CLIENT_REPORT"
 
-echo "Done -> $REPORT"
-echo "Client handout -> $CLIENT_REPORT"
+if [ "$IS_ROOT" -eq 1 ] && [ -n "${SUDO_USER:-}" ]; then
+  chown "$SUDO_USER" "$REPORT" "$CLIENT_REPORT" 2>/dev/null || true
+fi
+
+echo ""
+cat "$CLIENT_REPORT"
+echo ""
+echo "Full technical report -> $REPORT"
+echo "Client summary        -> $CLIENT_REPORT"
